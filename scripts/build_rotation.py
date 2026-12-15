@@ -13,7 +13,7 @@ UNIVERSE_FILES = [
     "ind_niftymicrocap250_list.csv",
     "ind_niftymidcap150list.csv",
     "ind_niftysmallcap250list.csv",
-    "ind_niftysmallcap500list.csv",
+    "ind_NiftySmallcap500_list.csv",
 ]
 HEADERS = {"User-Agent": "rotation-radar/1.0", "Accept": "text/csv,*/*", "Accept-Language": "en-US,en;q=0.9"}
 OUT = "data/rotation.json"
@@ -93,7 +93,11 @@ def download_universe():
     for filename in UNIVERSE_FILES:
         try:
             # Try both official Nifty Indices and NSE archive mirrors.
-            candidates = [BASE + filename, "https://nsearchives.nseindia.com/content/indices/" + filename]
+            candidates = [BASE + filename]
+            if filename == "ind_NiftySmallcap500_list.csv":
+                candidates.append("https://nsearchives.nseindia.com/content/indices/ind_NiftySmallcap500_list.csv")
+            else:
+                candidates.append("https://nsearchives.nseindia.com/content/indices/" + filename)
             part = None
             last_error = None
             for url in candidates:
