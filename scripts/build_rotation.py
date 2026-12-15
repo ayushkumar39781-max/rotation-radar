@@ -173,6 +173,43 @@ def metrics(symbols, prices, benchmark_1m, benchmark_3m):
         "rs_1m": round(rs1m, 2), "rs_3m": round(rs3m, 2), "score": round(score, 2)
     }
 
+def stock_leaders(symbols, prices, benchmark):
+    """Return the strongest names and flag improving relative strength."""
+    rows = []
+    if len(prices) < 70:
+        return rows
+    bench = benchmark.dropna()
+    if len(bench) < 70:
+        return rows
+    b_now_1m = float(bench.iloc[-1] / bench.iloc[-22] - 1) * 100
+    b_prev_1m = float(bench.iloc[-6] / bench.iloc[-27] - 1) * 100
+    b_now_1w = float(bench.iloc[-1] / bench.iloc[-6] - 1) * 100
+    for ticker in symbols:
+        if ticker not in prices.columns:
+            continue
+        series = prices[ticker].dropna()
+        if len(series) < 70:
+            continue
+        now = float(series.iloc[-1])
+        ret1m = (now / float(series.iloc[-22]) - 1) * 100
+        ret3m = (now / float(series.iloc[-64]) - 1) * 100
+        ret1w = (now / float(series.iloc[-6]) - 1) * 100
+        rs1m = ret1m - b_now_1m
+        rs1w = ret1w - b_now_1w
+        prev_rs1m = (float(series.iloc[-6]) / float(series.iloc[-27]) - 1) * 100 - b_prev_1m
+        rs_change = rs1m - prev_rs1m
+        # Positive 1M/1W RS and an upward 5-session RS change define improving RS.
+        improving = rs1m > 0 and rs1w > 0 and rs_change > 0
+        score = 0.45 * rs1m + 0.25 * rs1w + 0.20 * rs_change + 0.10 * ret3m
+        rows.append({
+            "symbol": ticker.removesuffix(".NS"),
+            "ret_1w": round(ret1w, 2), "ret_1m": round(ret1m, 2),
+            "ret_3m": round(ret3m, 2), "rs_1w": round(rs1w, 2),
+            "rs_1m": round(rs1m, 2), "rs_change_5s": round(rs_change, 2),
+            "improving_rs": bool(improving), "score": round(score, 2)
+        })
+    return sorted(rows, key=lambda x: (x["improving_rs"], x["score"]), reverse=True)[:15]
+
 def classify(x, rank_change):
     # Rank change is positive when a group has climbed the table.
     improving = (x["rs_1m"] > 0 and x["breadth50_change"] >= 2) or (rank_change >= 3 and x["ret_1w"] > 0)
@@ -217,6 +254,9 @@ def main():
 
     # Retain the official index-provided broad sector grouping for the sector tab.
     sectors = aggregate(universe, "Sector")
+    for group in sectors:
+        members = universe.loc[universe["Sector"] == group["name"], "Ticker"].tolist()
+        group["leaders"] = stock_leaders(members, prices, benchmark)
     themed = universe.copy()
     themed["Theme"] = themed.apply(
         lambda row: [label for label, pattern in THEME_RULES
@@ -224,6 +264,9 @@ def main():
                     or ["Diversified & Other"], axis=1)
     themed = themed.explode("Theme")
     themes = aggregate(themed, "Theme")
+    for group in themes:
+        members = themed.loc[themed["Theme"] == group["name"], "Ticker"].tolist()
+        group["leaders"] = stock_leaders(members, prices, benchmark)
 
     history = []
     if os.path.exists(HISTORY):
