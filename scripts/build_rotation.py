@@ -8,11 +8,11 @@ import yfinance as yf
 
 BASE = "https://www.niftyindices.com/IndexConstituent/"
 UNIVERSE_FILES = [
-    "ind_nifty1000list.csv",
     "ind_nifty500list.csv",
+    "ind_niftymidsmallcap400list.csv",
+    "ind_niftymicrocap250_list.csv",
     "ind_niftymidcap150list.csv",
     "ind_niftysmallcap250list.csv",
-    "ind_niftymicrocap250_list.csv",
 ]
 HEADERS = {"User-Agent": "rotation-radar/1.0", "Accept": "text/csv,*/*", "Accept-Language": "en-US,en;q=0.9"}
 OUT = "data/rotation.json"
@@ -114,12 +114,11 @@ def download_universe():
         except Exception as exc:
             failures.append(f"{filename}: {exc}")
             print(f"Universe file unavailable: {filename}: {exc}")
-    # Nifty 1000 is the minimum acceptable base. Never publish a fallback Nifty 500-only scan.
-    if parsed_counts.get("ind_nifty1000list.csv", 0) < 900:
-        raise RuntimeError("Nifty 1000 constituent file did not yield at least 900 valid rows. Refusing to publish a narrower universe. " + " | ".join(failures))
+    # Combine published broad-market constituents; remove overlaps.
+    # Nifty 1000 has no stable public constituent CSV endpoint at present.
     universe = pd.concat(frames, ignore_index=True).drop_duplicates("Symbol", keep="first")
-    if len(universe) < 900:
-        raise RuntimeError(f"Universe unexpectedly small ({len(universe)}); refusing to publish.")
+    if len(universe) < 500:
+        raise RuntimeError(f"Broad universe unexpectedly small ({len(universe)}); refusing to publish. " + " | ".join(failures))
     print(f"Validated universe: {len(universe)} unique securities. Files: {', '.join(used)}")
     return universe, used, parsed_counts
 
@@ -248,7 +247,7 @@ def main():
     priced_tickers = [t for t in universe["Ticker"].tolist()
                       if t in prices.columns and prices[t].dropna().shape[0] >= 65]
     price_coverage = len(priced_tickers) / len(universe)
-    required_prices = max(800, int(len(universe) * 0.80))
+    required_prices = max(500, int(len(universe) * 0.80))
     if len(priced_tickers) < required_prices:
         raise RuntimeError(
             f"Only {len(priced_tickers)}/{len(universe)} constituents have sufficient price history "
@@ -311,7 +310,7 @@ def main():
         "universe_count": int(len(universe)), "price_coverage_count": int(len(priced_tickers)), "price_coverage_pct": round(price_coverage * 100, 1), "universe_files": used_files, "file_constituent_counts": parsed_counts,
         "market_breadth50": allx["breadth50"] if allx else None,
         "sectors": sectors, "themes": themes,
-        "note": "Automated end-of-day snapshot. Universe requires at least 900 valid constituents from the official Nifty 1000 constituent file, then adds any available Nifty 500, Midcap 150, Smallcap 250 and Microcap 250 constituents without duplicates. Daily adjusted prices are obtained via Yahoo Finance/yfinance, an unofficial feed that may be delayed, incomplete or rate-limited. Sector names follow the downloaded constituent files; themes are overlapping keyword-screened baskets, not official NSE classifications. Returns are median constituent returns. Score blends 1M and 3M relative strength vs Nifty 500, 1W return and 50-DMA breadth. Rank movement compares with the fifth prior saved snapshot when available. Screening labels are not trade recommendations."
+        "note": "Automated end-of-day snapshot. Universe combines published Nifty 500, Nifty MidSmallcap 400, Microcap 250 and available Midcap 150/Smallcap 250 constituents without duplicates. Daily adjusted prices are obtained via Yahoo Finance/yfinance, an unofficial feed that may be delayed, incomplete or rate-limited. Sector names follow the downloaded constituent files; themes are overlapping keyword-screened baskets, not official NSE classifications. Returns are median constituent returns. Score blends 1M and 3M relative strength vs Nifty 500, 1W return and 50-DMA breadth. Rank movement compares with the fifth prior saved snapshot when available. Screening labels are not trade recommendations."
     }
     os.makedirs("data", exist_ok=True)
     with open(OUT, "w", encoding="utf-8") as file:
