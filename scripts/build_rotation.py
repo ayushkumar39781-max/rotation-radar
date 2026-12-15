@@ -191,6 +191,15 @@ def main():
     prices = fetch_prices(tickers).dropna(how="all")
     if len(prices) < 65 or "^CRSLDX" not in prices:
         raise RuntimeError("Insufficient price history or Nifty 500 benchmark unavailable.")
+    priced_tickers = [t for t in universe["Ticker"].tolist()
+                      if t in prices.columns and prices[t].dropna().shape[0] >= 65]
+    price_coverage = len(priced_tickers) / len(universe)
+    required_prices = max(800, int(len(universe) * 0.80))
+    if len(priced_tickers) < required_prices:
+        raise RuntimeError(
+            f"Only {len(priced_tickers)}/{len(universe)} constituents have sufficient price history "
+            f"({price_coverage:.1%}); need at least {required_prices}. Refusing to publish partial scan."
+        )
     benchmark = prices["^CRSLDX"].dropna()
     if len(benchmark) < 64:
         raise RuntimeError("Nifty 500 benchmark history is incomplete.")
@@ -239,7 +248,7 @@ def main():
     payload = {
         "as_of": as_of, "generated_at": generated,
         "source": "Nifty Indices constituent files + Yahoo Finance adjusted EOD prices",
-        "universe_count": int(len(universe)), "universe_files": used_files, "file_constituent_counts": parsed_counts,
+        "universe_count": int(len(universe)), "price_coverage_count": int(len(priced_tickers)), "price_coverage_pct": round(price_coverage * 100, 1), "universe_files": used_files, "file_constituent_counts": parsed_counts,
         "market_breadth50": allx["breadth50"] if allx else None,
         "sectors": sectors, "themes": themes,
         "note": "Automated end-of-day snapshot. Universe requires at least 900 valid constituents from the official Nifty 1000 constituent file, then adds any available Nifty 500, Midcap 150, Smallcap 250 and Microcap 250 constituents without duplicates. Daily adjusted prices are obtained via Yahoo Finance/yfinance, an unofficial feed that may be delayed, incomplete or rate-limited. Sector names follow the downloaded constituent files; themes are overlapping keyword-screened baskets, not official NSE classifications. Returns are median constituent returns. Score blends 1M and 3M relative strength vs Nifty 500, 1W return and 50-DMA breadth. Rank movement compares with the fifth prior saved snapshot when available. Screening labels are not trade recommendations."
@@ -254,7 +263,7 @@ def main():
     history.append(snapshot)
     with open(HISTORY, "w", encoding="utf-8") as file:
         json.dump(history[-45:], file, separators=(",", ":"))
-    print(f"Published {len(universe)} securities, {len(sectors)} sectors and {len(themes)} themes for {as_of}")
+    print(f"Published {len(universe)} universe securities ({len(priced_tickers)} priced), {len(sectors)} industry groups and {len(themes)} themes for {as_of}")
 
 if __name__ == "__main__":
     main()
