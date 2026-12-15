@@ -1,5 +1,7 @@
 name: Refresh Rotation Radar
 on:
+  push:
+    branches: [main]
   schedule:
     - cron: "30 12 * * 1-5" # 18:00 IST, weekdays
   workflow_dispatch:
