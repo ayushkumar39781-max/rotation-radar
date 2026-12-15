@@ -61,7 +61,7 @@ def parse_constituent_csv(content, filename):
         preview = " | ".join(lines[:4])[:500]
         raise ValueError(f"Could not locate a recognizable constituent CSV header in {filename}; response begins: {preview}")
     # Parse actual newline-delimited CSV rows (not a literal backslash-n).
-    frame = pd.read_csv(io.StringIO("\\n".join(lines[header_idx:])), engine="python",
+    frame = pd.read_csv(io.StringIO("\n".join(lines[header_idx:])), engine="python",
                         on_bad_lines="warn", skipinitialspace=True)
     frame.columns = [str(c).strip() for c in frame.columns]
     norm_cols = {re.sub(r"[^a-z]", "", c.lower()): c for c in frame.columns}
