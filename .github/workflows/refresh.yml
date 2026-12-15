@@ -1,0 +1,39 @@
+name: Refresh Rotation Radar
+on:
+  schedule:
+    - cron: "30 12 * * 1-5" # 18:00 IST, weekdays
+  workflow_dispatch:
+permissions:
+  contents: write
+  pages: write
+  id-token: write
+concurrency:
+  group: rotation-radar
+  cancel-in-progress: false
+jobs:
+  refresh:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+      - run: pip install -r requirements.txt
+      - name: Build end-of-day data
+        run: python scripts/build_rotation.py
+      - name: Commit latest data
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add data/rotation.json
+          git diff --cached --quiet || git commit -m "Refresh end-of-day rotation data"
+          git push
+      - name: Configure Pages
+        uses: actions/configure-pages@v5
+      - name: Upload site
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: .
+      - name: Deploy site
+        uses: actions/deploy-pages@v4
