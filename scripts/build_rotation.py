@@ -43,39 +43,68 @@ THEME_RULES = [
     ("Hotels & Tourism", r"hotel|tourism|travel|hospitality"),
 ]
 
+def parse_constituent_csv(content, filename):
+    """Find the real header row; Nifty CSV exports may contain metadata before it."""
+    import csv
+    lines = content.decode("utf-8-sig", errors="replace").splitlines()
+    header_idx = None
+    for i, line in enumerate(lines[:40]):
+        try:
+            fields = next(csv.reader([line]))
+        except Exception:
+            continue
+        normalized = [x.strip().lower() for x in fields]
+        if "symbol" in normalized and any("industry" in x or "sector" in x for x in normalized):
+            header_idx = i
+            break
+    if header_idx is None:
+        raise ValueError(f"Could not locate Symbol + Industry header in {filename}")
+    frame = pd.read_csv(io.StringIO("\\n".join(lines[header_idx:])), engine="python",
+                        on_bad_lines="warn", skipinitialspace=True)
+    frame.columns = [str(c).strip() for c in frame.columns]
+    symbol_col = next((c for c in frame.columns if c.strip().lower() == "symbol"), None)
+    company_col = next((c for c in frame.columns if "company" in c.lower()), None)
+    industry_col = next((c for c in frame.columns if "industry" in c.lower() or c.lower() == "sector"), None)
+    if not symbol_col or not industry_col:
+        raise ValueError(f"Required columns missing in {filename}: {list(frame.columns)}")
+    if not company_col:
+        company_col = symbol_col
+    part = frame[[symbol_col, company_col, industry_col]].copy()
+    part.columns = ["Symbol", "Company", "Sector"]
+    part["Symbol"] = part["Symbol"].astype(str).str.strip().str.upper()
+    part["Company"] = part["Company"].astype(str).str.strip()
+    part["Sector"] = part["Sector"].astype(str).str.strip()
+    part = part[part["Symbol"].str.match(r"^[A-Z0-9&-]+$", na=False)]
+    part = part[~part["Sector"].isin(["", "NAN", "None"])]
+    part["Ticker"] = part["Symbol"] + ".NS"
+    part = part.drop_duplicates("Symbol")
+    if len(part) < 50:
+        raise ValueError(f"Only {len(part)} valid constituents parsed from {filename}")
+    return part
+
 def download_universe():
-    frames, used = [], []
+    frames, used, failures = [], [], []
+    parsed_counts = {}
     for filename in UNIVERSE_FILES:
         try:
-            response = requests.get(BASE + filename, headers=HEADERS, timeout=25)
+            response = requests.get(BASE + filename, headers=HEADERS, timeout=30)
             response.raise_for_status()
-            frame = pd.read_csv(io.BytesIO(response.content))
-            frame.columns = [str(c).strip() for c in frame.columns]
-            symbol_col = next((c for c in frame.columns if c.lower() == "symbol"), None)
-            company_col = next((c for c in frame.columns if "company" in c.lower()), None)
-            industry_col = next((c for c in frame.columns if c.lower() in ("industry", "sector")), None)
-            if not symbol_col:
-                raise ValueError("CSV has no Symbol column")
-            if not industry_col:
-                industry_col = symbol_col
-            if not company_col:
-                company_col = symbol_col
-            part = frame[[symbol_col, company_col, industry_col]].copy()
-            part.columns = ["Symbol", "Company", "Sector"]
-            part["Symbol"] = part["Symbol"].astype(str).str.strip()
-            part["Ticker"] = part["Symbol"] + ".NS"
-            part = part[part["Symbol"].str.match(r"^[A-Z0-9&-]+$")]
+            part = parse_constituent_csv(response.content, filename)
             frames.append(part)
             used.append(filename)
+            parsed_counts[filename] = len(part)
+            print(f"Parsed {filename}: {len(part)} constituents")
         except Exception as exc:
-            print(f"Universe file skipped: {filename}: {exc}")
-    if not frames:
-        raise RuntimeError("No official Nifty constituent files could be downloaded.")
+            failures.append(f"{filename}: {exc}")
+            print(f"Universe file unavailable: {filename}: {exc}")
+    # Nifty 1000 is the minimum acceptable base. Never publish a fallback Nifty 500-only scan.
+    if parsed_counts.get("ind_nifty1000list.csv", 0) < 900:
+        raise RuntimeError("Nifty 1000 constituent file did not yield at least 900 valid rows. Refusing to publish a narrower universe. " + " | ".join(failures))
     universe = pd.concat(frames, ignore_index=True).drop_duplicates("Symbol", keep="first")
-    if len(universe) < 500:
-        raise RuntimeError(f"Universe is unexpectedly small ({len(universe)}); refusing to publish.")
-    print(f"Universe: {len(universe)} unique securities from {', '.join(used)}")
-    return universe, used
+    if len(universe) < 900:
+        raise RuntimeError(f"Universe unexpectedly small ({len(universe)}); refusing to publish.")
+    print(f"Validated universe: {len(universe)} unique securities. Files: {', '.join(used)}")
+    return universe, used, parsed_counts
 
 def fetch_prices(tickers):
     pieces = []
@@ -157,7 +186,7 @@ def classify(x, rank_change):
     return "Mixed"
 
 def main():
-    universe, used_files = download_universe()
+    universe, used_files, parsed_counts = download_universe()
     tickers = universe["Ticker"].tolist() + ["^CRSLDX"]
     prices = fetch_prices(tickers).dropna(how="all")
     if len(prices) < 65 or "^CRSLDX" not in prices:
@@ -210,10 +239,10 @@ def main():
     payload = {
         "as_of": as_of, "generated_at": generated,
         "source": "Nifty Indices constituent files + Yahoo Finance adjusted EOD prices",
-        "universe_count": int(len(universe)), "universe_files": used_files,
+        "universe_count": int(len(universe)), "universe_files": used_files, "file_constituent_counts": parsed_counts,
         "market_breadth50": allx["breadth50"] if allx else None,
         "sectors": sectors, "themes": themes,
-        "note": "Automated end-of-day snapshot. Universe is the deduplicated union of available official Nifty Indices constituent CSVs (Nifty 1000, Nifty 500, Midcap 150, Smallcap 250 and Microcap 250). Daily adjusted prices are obtained via Yahoo Finance/yfinance, an unofficial feed that may be delayed, incomplete or rate-limited. Sector names follow the downloaded constituent files; themes are overlapping keyword-screened baskets, not official NSE classifications. Returns are median constituent returns. Score blends 1M and 3M relative strength vs Nifty 500, 1W return and 50-DMA breadth. Rank movement compares with the fifth prior saved snapshot when available. Screening labels are not trade recommendations."
+        "note": "Automated end-of-day snapshot. Universe requires at least 900 valid constituents from the official Nifty 1000 constituent file, then adds any available Nifty 500, Midcap 150, Smallcap 250 and Microcap 250 constituents without duplicates. Daily adjusted prices are obtained via Yahoo Finance/yfinance, an unofficial feed that may be delayed, incomplete or rate-limited. Sector names follow the downloaded constituent files; themes are overlapping keyword-screened baskets, not official NSE classifications. Returns are median constituent returns. Score blends 1M and 3M relative strength vs Nifty 500, 1W return and 50-DMA breadth. Rank movement compares with the fifth prior saved snapshot when available. Screening labels are not trade recommendations."
     }
     os.makedirs("data", exist_ok=True)
     with open(OUT, "w", encoding="utf-8") as file:
