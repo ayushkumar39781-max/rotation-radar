@@ -48,29 +48,33 @@ def parse_constituent_csv(content, filename):
     import csv
     lines = content.decode("utf-8-sig", errors="replace").splitlines()
     header_idx = None
-    for i, line in enumerate(lines[:40]):
+    for i, line in enumerate(lines[:60]):
         try:
             fields = next(csv.reader([line]))
         except Exception:
             continue
-        normalized = [x.strip().lower() for x in fields]
-        if "symbol" in normalized and any("industry" in x or "sector" in x for x in normalized):
+        normalized = [re.sub(r"[^a-z]", "", x.strip().lower()) for x in fields]
+        if "symbol" in normalized and any(x in {"companyname", "industry", "industryname", "sector"} for x in normalized):
             header_idx = i
             break
     if header_idx is None:
-        raise ValueError(f"Could not locate Symbol + Industry header in {filename}")
+        preview = " | ".join(lines[:4])[:500]
+        raise ValueError(f"Could not locate a recognizable constituent CSV header in {filename}; response begins: {preview}")
+    # Parse actual newline-delimited CSV rows (not a literal backslash-n).
     frame = pd.read_csv(io.StringIO("\\n".join(lines[header_idx:])), engine="python",
                         on_bad_lines="warn", skipinitialspace=True)
     frame.columns = [str(c).strip() for c in frame.columns]
-    symbol_col = next((c for c in frame.columns if c.strip().lower() == "symbol"), None)
-    company_col = next((c for c in frame.columns if "company" in c.lower()), None)
-    industry_col = next((c for c in frame.columns if "industry" in c.lower() or c.lower() == "sector"), None)
-    if not symbol_col or not industry_col:
-        raise ValueError(f"Required columns missing in {filename}: {list(frame.columns)}")
+    norm_cols = {re.sub(r"[^a-z]", "", c.lower()): c for c in frame.columns}
+    symbol_col = norm_cols.get("symbol")
+    company_col = next((v for k, v in norm_cols.items() if "company" in k), None)
+    industry_col = next((v for k, v in norm_cols.items() if "industry" in k or k == "sector"), None)
+    if not symbol_col:
+        raise ValueError(f"Symbol column missing in {filename}: {list(frame.columns)}")
     if not company_col:
         company_col = symbol_col
-    part = frame[[symbol_col, company_col, industry_col]].copy()
-    part.columns = ["Symbol", "Company", "Sector"]
+    part = frame[[symbol_col, company_col]].copy()
+    part.columns = ["Symbol", "Company"]
+    part["Sector"] = frame[industry_col].astype(str).values if industry_col else "Unclassified"
     part["Symbol"] = part["Symbol"].astype(str).str.strip().str.upper()
     part["Company"] = part["Company"].astype(str).str.strip()
     part["Sector"] = part["Sector"].astype(str).str.strip()
