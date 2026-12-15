@@ -13,6 +13,7 @@ UNIVERSE_FILES = [
     "ind_niftymicrocap250_list.csv",
     "ind_niftymidcap150list.csv",
     "ind_niftysmallcap250list.csv",
+    "ind_niftysmallcap500list.csv",
 ]
 HEADERS = {"User-Agent": "rotation-radar/1.0", "Accept": "text/csv,*/*", "Accept-Language": "en-US,en;q=0.9"}
 OUT = "data/rotation.json"
@@ -224,7 +225,7 @@ def stock_leaders(symbols, prices, benchmark):
             "rs_1m": round(rs1m, 2), "rs_change_5s": round(rs_change, 2),
             "improving_rs": bool(improving), "score": round(score, 2)
         })
-    return sorted(rows, key=lambda x: (x["improving_rs"], x["score"]), reverse=True)[:15]
+    return sorted(rows, key=lambda x: (x["improving_rs"], x["score"]), reverse=True)[:30]
 
 def classify(x, rank_change):
     # Rank change is positive when a group has climbed the table.
@@ -310,7 +311,7 @@ def main():
         "universe_count": int(len(universe)), "price_coverage_count": int(len(priced_tickers)), "price_coverage_pct": round(price_coverage * 100, 1), "universe_files": used_files, "file_constituent_counts": parsed_counts,
         "market_breadth50": allx["breadth50"] if allx else None,
         "sectors": sectors, "themes": themes,
-        "note": "Automated end-of-day snapshot. Universe combines published Nifty 500, Nifty MidSmallcap 400, Microcap 250 and available Midcap 150/Smallcap 250 constituents without duplicates. Daily adjusted prices are obtained via Yahoo Finance/yfinance, an unofficial feed that may be delayed, incomplete or rate-limited. Sector names follow the downloaded constituent files; themes are overlapping keyword-screened baskets, not official NSE classifications. Returns are median constituent returns. Score blends 1M and 3M relative strength vs Nifty 500, 1W return and 50-DMA breadth. Rank movement compares with the fifth prior saved snapshot when available. Screening labels are not trade recommendations."
+        "note": "Automated end-of-day snapshot. Universe combines published Nifty 500, Nifty MidSmallcap 400, Nifty Smallcap 500, Microcap 250 and available Midcap 150/Smallcap 250 constituents without duplicates. Daily adjusted prices are obtained via Yahoo Finance/yfinance, an unofficial feed that may be delayed, incomplete or rate-limited. Sector names follow the downloaded constituent files; themes are overlapping keyword-screened baskets, not official NSE classifications. Returns are median constituent returns. Score blends 1M and 3M relative strength vs Nifty 500, 1W return and 50-DMA breadth. Rank movement compares with the fifth prior saved snapshot when available. Screening labels are not trade recommendations."
     }
     os.makedirs("data", exist_ok=True)
     with open(OUT, "w", encoding="utf-8") as file:
