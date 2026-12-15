@@ -12,9 +12,9 @@ UNIVERSE_FILES = [
     "ind_nifty500list.csv",
     "ind_niftymidcap150list.csv",
     "ind_niftysmallcap250list.csv",
-    "ind_niftymicrocap250list.csv",
+    "ind_niftymicrocap250_list.csv",
 ]
-HEADERS = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/124 Safari/537.36", "Accept": "text/csv,*/*"}
+HEADERS = {"User-Agent": "rotation-radar/1.0", "Accept": "text/csv,*/*", "Accept-Language": "en-US,en;q=0.9"}
 OUT = "data/rotation.json"
 HISTORY = "data/history.json"
 
@@ -91,9 +91,22 @@ def download_universe():
     parsed_counts = {}
     for filename in UNIVERSE_FILES:
         try:
-            response = requests.get(BASE + filename, headers=HEADERS, timeout=30)
-            response.raise_for_status()
-            part = parse_constituent_csv(response.content, filename)
+            # Try both official Nifty Indices and NSE archive mirrors.
+            candidates = [BASE + filename, "https://nsearchives.nseindia.com/content/indices/" + filename]
+            part = None
+            last_error = None
+            for url in candidates:
+                try:
+                    response = requests.get(url, headers=HEADERS, timeout=30)
+                    response.raise_for_status()
+                    if not response.content or response.content.lstrip().lower().startswith((b"<!doctype html", b"<html")):
+                        raise ValueError("source returned HTML instead of CSV")
+                    part = parse_constituent_csv(response.content, filename)
+                    break
+                except Exception as source_error:
+                    last_error = source_error
+            if part is None:
+                raise RuntimeError(f"all official source endpoints failed: {last_error}")
             frames.append(part)
             used.append(filename)
             parsed_counts[filename] = len(part)
