@@ -1,1 +1,3 @@
-pandas>=2.2,<3\nyfinance>=0.2.54\nrequests>=2.32\n
+pandas>=2.2,<3
+yfinance>=0.2.54
+requests>=2.32
