@@ -1,141 +1,231 @@
-import io, json, os, re, sys
+import io, json, os, re, time
 from datetime import datetime
 from zoneinfo import ZoneInfo
+
 import pandas as pd
-import yfinance as yf
 import requests
+import yfinance as yf
 
-NIFTY500_CSV = "https://www.niftyindices.com/IndexConstituent/ind_nifty500list.csv"
-HEADERS = {"User-Agent":"Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/124 Safari/537.36","Accept":"text/csv,*/*"}
+BASE = "https://www.niftyindices.com/IndexConstituent/"
+UNIVERSE_FILES = [
+    "ind_nifty1000list.csv",
+    "ind_nifty500list.csv",
+    "ind_niftymidcap150list.csv",
+    "ind_niftysmallcap250list.csv",
+    "ind_niftymicrocap250list.csv",
+]
+HEADERS = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/124 Safari/537.36", "Accept": "text/csv,*/*"}
 OUT = "data/rotation.json"
+HISTORY = "data/history.json"
 
-def theme_for(name, industry):
-    s=(str(name)+" "+str(industry)).lower()
-    rules=[
-      ("Aerospace & Defence",r"defen[cs]e|aerospace|missile|drone"),
-      ("Railways & Mobility",r"railway|railroads|wagon|locomotive|metro rail"),
-      ("Power & Renewables",r"power generation|renewable|solar|wind energy|electric utilities|transmission|green energy"),
-      ("EV & Batteries",r"electric vehicle|battery|lithium|auto.?ancill|automobile"),
-      ("Electronics & EMS",r"electronics|electrical equipment|semiconductor|consumer electronics"),
-      ("Capital Goods & Manufacturing",r"industrial products|industrial manufacturing|capital goods|engineering|machinery"),
-      ("Infrastructure & Construction",r"construction|infrastructure|cement|building materials"),
-      ("Chemicals & Specialty Materials",r"chemical|fertilizer|petrochemical|fluorochemical"),
-      ("Pharma & Healthcare",r"pharma|pharmaceutical|healthcare|hospital|diagnostic|biotechnology"),
-      ("IT & Digital",r"software|information technology|it services|internet|digital"),
-      ("Banks",r"bank"),
-      ("NBFCs & Financials",r"finance|financial services|non banking|asset management|insurance|capital markets"),
-      ("Consumer & Retail",r"fmcg|consumer|retail|food products|personal care"),
-      ("Metals & Mining",r"metal|mining|steel|aluminium|copper"),
-      ("Oil, Gas & Energy",r"oil|gas|petroleum|refiner"),
-      ("Textiles & Apparel",r"textile|apparel|garment"),
-      ("Sugar & Ethanol",r"sugar|ethanol|distiller"),
-      ("Real Estate",r"real estate|property"),
-      ("Telecom",r"telecom"),
-      ("Logistics & Shipping",r"logistics|shipping|port|transport"),
-      ("Hotels & Tourism",r"hotel|tourism|travel"),
-    ]
-    return [label for label,pat in rules if re.search(pat,s)] or ["Diversified & Other"]
+# Themes are deliberately overlapping. They are screening baskets, not official index classifications.
+THEME_RULES = [
+    ("Aerospace & Defence", r"defen[cs]e|aerospace|missile|drone|aircraft|military"),
+    ("Railways & Mobility", r"railway|railroads|wagon|locomotive|metro rail|train"),
+    ("Power & Renewables", r"power generation|renewable|solar|wind energy|electric utilities|transmission|green energy"),
+    ("EV & Batteries", r"electric vehicle|battery|lithium|auto.?ancill|automobile|ev "),
+    ("Electronics & EMS", r"electronics|electrical equipment|semiconductor|consumer electronics|ems"),
+    ("Capital Goods & Engineering", r"industrial products|industrial manufacturing|capital goods|engineering|machinery"),
+    ("Infrastructure & Construction", r"construction|infrastructure|cement|building materials"),
+    ("Chemicals & Specialty Materials", r"chemical|fertilizer|petrochemical|fluorochemical|agrochemical"),
+    ("Pharma & Healthcare", r"pharma|pharmaceutical|healthcare|hospital|diagnostic|biotechnology|medical"),
+    ("IT & Digital", r"software|information technology|it services|internet|digital|data processing"),
+    ("Banks", r"bank"),
+    ("NBFCs & Financials", r"finance|financial services|non banking|asset management|insurance|capital markets"),
+    ("Consumer & Retail", r"fmcg|consumer|retail|food products|personal care"),
+    ("Metals & Mining", r"metal|mining|steel|aluminium|copper|iron ore"),
+    ("Oil, Gas & Energy", r"oil|gas|petroleum|refiner"),
+    ("Textiles & Apparel", r"textile|apparel|garment|cotton"),
+    ("Sugar & Ethanol", r"sugar|ethanol|distiller"),
+    ("Real Estate", r"real estate|property|realty"),
+    ("Telecom", r"telecom"),
+    ("Logistics & Shipping", r"logistics|shipping|port|transport"),
+    ("Hotels & Tourism", r"hotel|tourism|travel|hospitality"),
+]
 
 def download_universe():
-    r=requests.get(NIFTY500_CSV,headers=HEADERS,timeout=30); r.raise_for_status()
-    df=pd.read_csv(io.BytesIO(r.content)); df.columns=[c.strip() for c in df.columns]
-    symcol=next((c for c in df.columns if c.lower()=="symbol"),None)
-    indcol=next((c for c in df.columns if "industry" in c.lower()),None)
-    if not symcol or not indcol: raise RuntimeError("Nifty 500 constituent file schema changed; refusing to publish incomplete data.")
-    namecol=next((c for c in df.columns if "company" in c.lower()),symcol)
-    df=df[[symcol,indcol,namecol]].dropna(subset=[symcol,indcol]).drop_duplicates(subset=[symcol])
-    df.columns=["Symbol","Sector","Company"]
-    df["Ticker"]=df.Symbol.astype(str).str.strip()+".NS"
-    return df
+    frames, used = [], []
+    for filename in UNIVERSE_FILES:
+        try:
+            response = requests.get(BASE + filename, headers=HEADERS, timeout=25)
+            response.raise_for_status()
+            frame = pd.read_csv(io.BytesIO(response.content))
+            frame.columns = [str(c).strip() for c in frame.columns]
+            symbol_col = next((c for c in frame.columns if c.lower() == "symbol"), None)
+            company_col = next((c for c in frame.columns if "company" in c.lower()), None)
+            industry_col = next((c for c in frame.columns if c.lower() in ("industry", "sector")), None)
+            if not symbol_col:
+                raise ValueError("CSV has no Symbol column")
+            if not industry_col:
+                industry_col = symbol_col
+            if not company_col:
+                company_col = symbol_col
+            part = frame[[symbol_col, company_col, industry_col]].copy()
+            part.columns = ["Symbol", "Company", "Sector"]
+            part["Symbol"] = part["Symbol"].astype(str).str.strip()
+            part["Ticker"] = part["Symbol"] + ".NS"
+            part = part[part["Symbol"].str.match(r"^[A-Z0-9&-]+$")]
+            frames.append(part)
+            used.append(filename)
+        except Exception as exc:
+            print(f"Universe file skipped: {filename}: {exc}")
+    if not frames:
+        raise RuntimeError("No official Nifty constituent files could be downloaded.")
+    universe = pd.concat(frames, ignore_index=True).drop_duplicates("Symbol", keep="first")
+    if len(universe) < 500:
+        raise RuntimeError(f"Universe is unexpectedly small ({len(universe)}); refusing to publish.")
+    print(f"Universe: {len(universe)} unique securities from {', '.join(used)}")
+    return universe, used
 
 def fetch_prices(tickers):
-    pieces=[]
-    for start in range(0,len(tickers),60):
-        batch=tickers[start:start+60]
-        raw=yf.download(batch,period="8mo",interval="1d",auto_adjust=True,progress=False,threads=True,group_by="ticker")
-        if raw.empty: continue
-        if isinstance(raw.columns,pd.MultiIndex):
-            for t in batch:
-                try:
-                    close=raw[t]["Close"].dropna()
-                    if len(close): pieces.append(close.rename(t))
-                except Exception: pass
-        elif len(batch)==1:
-            close=raw["Close"].dropna()
-            if len(close): pieces.append(close.rename(batch[0]))
-    if not pieces: raise RuntimeError("Yahoo Finance returned no price history.")
-    return pd.concat(pieces,axis=1).sort_index().ffill(limit=2)
+    pieces = []
+    # Small batches reduce Yahoo throttling and malformed multi-ticker responses.
+    for start in range(0, len(tickers), 35):
+        batch = tickers[start:start + 35]
+        for attempt in range(3):
+            try:
+                raw = yf.download(batch, period="9mo", interval="1d", auto_adjust=True,
+                                  progress=False, threads=False, group_by="ticker")
+                if raw.empty:
+                    raise RuntimeError("empty response")
+                if isinstance(raw.columns, pd.MultiIndex):
+                    for ticker in batch:
+                        try:
+                            close = raw[ticker]["Close"].dropna()
+                            if len(close):
+                                pieces.append(close.rename(ticker))
+                        except Exception:
+                            continue
+                elif len(batch) == 1 and "Close" in raw:
+                    pieces.append(raw["Close"].dropna().rename(batch[0]))
+                break
+            except Exception as exc:
+                if attempt == 2:
+                    print(f"Price batch skipped ({batch[0]}…): {exc}")
+                else:
+                    time.sleep(2 * (attempt + 1))
+    if not pieces:
+        raise RuntimeError("Yahoo Finance returned no usable price history.")
+    return pd.concat(pieces, axis=1).sort_index().ffill(limit=1)
 
-def metrics(symbols, prices, benchmark_ret):
-    cols=[s for s in symbols if s in prices.columns and prices[s].dropna().shape[0]>=55]
-    if not cols: return None
-    frame=prices[cols]
-    last=frame.dropna(how="all").index[-1]
-    # Require a recent close, avoid ranking stale/delisted symbols as current.
-    recent=frame.loc[last].dropna().index.tolist()
-    if len(recent)<2: return None
-    frame=frame[recent]
-    close=frame.loc[last]
-    ret=lambda n: (close/frame.iloc[-(n+1)]-1)*100 if len(frame)>n else pd.Series(index=close.index,dtype=float)
-    r1=(close/frame.iloc[-2]-1)*100 if len(frame)>1 else pd.Series(dtype=float)
-    r5=ret(5); r21=ret(21); r63=ret(63)
-    ma20=frame.rolling(20).mean().iloc[-1]
-    ma50=frame.rolling(50).mean().iloc[-1]
-    prev_i=max(0,len(frame)-6)
-    prev50=frame.rolling(50).mean().iloc[prev_i] if len(frame)>prev_i else ma50
-    b20=(close>ma20).mean()*100
-    b50=(close>ma50).mean()*100
-    prev_b50=(frame.iloc[prev_i]>prev50).mean()*100
-    median1=float(r1.median()); median5=float(r5.median()); median21=float(r21.median()); median63=float(r63.median())
-    rs=median21-benchmark_ret
-    breadth_delta=float(b50-prev_b50)
-    # Transparent score: medium-term relative strength 45%, 1W momentum 25%, breadth 30%.
-    score=0.45*rs+0.25*median5+0.30*(b50-50)/5
-    return {"stocks":len(recent),"ret_1d":round(median1,2),"ret_1w":round(median5,2),"ret_1m":round(median21,2),"ret_3m":round(median63,2),
-      "breadth20":round(float(b20),1),"breadth50":round(float(b50),1),"breadth50_change":round(breadth_delta,1),
-      "rs_1m":round(float(rs),2),"score":round(float(score),2)}
+def metrics(symbols, prices, benchmark_1m, benchmark_3m):
+    cols = [s for s in symbols if s in prices.columns and prices[s].dropna().shape[0] >= 65]
+    if not cols:
+        return None
+    frame = prices[cols].dropna(how="all")
+    last = frame.index[-1]
+    close = frame.loc[last].dropna()
+    valid = close.index.tolist()
+    if len(valid) < 3:
+        return None
+    frame = frame[valid]
+    close = frame.loc[last]
+    if len(frame) < 64:
+        return None
+    ret = lambda n: (close / frame.iloc[-(n + 1)] - 1) * 100
+    r1, r5, r21, r63 = ret(1), ret(5), ret(21), ret(63)
+    ma20 = frame.rolling(20).mean().iloc[-1]
+    ma50 = frame.rolling(50).mean().iloc[-1]
+    prev_i = len(frame) - 6
+    prev50 = frame.rolling(50).mean().iloc[prev_i]
+    b20 = float((close > ma20).mean() * 100)
+    b50 = float((close > ma50).mean() * 100)
+    prev_b50 = float((frame.iloc[prev_i] > prev50).mean() * 100)
+    med1, med5, med21, med63 = [float(x.median()) for x in (r1, r5, r21, r63)]
+    rs1m, rs3m = med21 - benchmark_1m, med63 - benchmark_3m
+    breadth_delta = b50 - prev_b50
+    # Balanced score: 1M and 3M relative strength, weekly momentum and breadth.
+    score = 0.35 * rs1m + 0.20 * rs3m + 0.20 * med5 + 0.25 * ((b50 - 50) / 5)
+    return {
+        "stocks": len(valid), "ret_1d": round(med1, 2), "ret_1w": round(med5, 2),
+        "ret_1m": round(med21, 2), "ret_3m": round(med63, 2),
+        "breadth20": round(b20, 1), "breadth50": round(b50, 1),
+        "breadth50_change": round(breadth_delta, 1),
+        "rs_1m": round(rs1m, 2), "rs_3m": round(rs3m, 2), "score": round(score, 2)
+    }
 
-def signal(x):
-    if x["score"]>=5 and x["breadth50"]>=60 and x["breadth50_change"]>=0: return "Leading"
-    if x["score"]>0 and (x["breadth50_change"]>=3 or x["ret_1w"]>0): return "Improving"
-    if x["score"]<=-5 and x["breadth50"]<40: return "Lagging"
-    if x["score"]<0 and x["breadth50_change"]<=-3: return "Weakening"
+def classify(x, rank_change):
+    # Rank change is positive when a group has climbed the table.
+    improving = (x["rs_1m"] > 0 and x["breadth50_change"] >= 2) or (rank_change >= 3 and x["ret_1w"] > 0)
+    leading = x["rs_1m"] > 0 and x["rs_3m"] > 0 and x["breadth50"] >= 60 and x["breadth50_change"] >= -1
+    weakening = (rank_change <= -3 and (x["rs_1m"] < 0 or x["breadth50_change"] < 0)) or (x["rs_1m"] < 0 and x["breadth50_change"] <= -5)
+    lagging = x["rs_1m"] < 0 and x["rs_3m"] < 0 and x["breadth50"] < 40
+    if leading: return "Leading"
+    if improving: return "Improving"
+    if lagging: return "Lagging"
+    if weakening: return "Weakening"
     return "Mixed"
 
 def main():
-    uni=download_universe()
-    prices=fetch_prices(uni.Ticker.tolist()+["^CRSLDX"])
-    prices=prices.dropna(how="all")
-    if len(prices)<65: raise RuntimeError("Insufficient history to calculate 3-month returns and 50-DMA.")
-    bench=prices["^CRSLDX"].dropna()
-    if len(bench)<22: raise RuntimeError("Nifty 500 benchmark data unavailable.")
-    bret=float((bench.iloc[-1]/bench.iloc[-22]-1)*100)
-    def aggregate(col):
-        out=[]
-        for group,part in uni.groupby(col):
-            x=metrics(part.Ticker.tolist(),prices,bret)
-            if not x or x["stocks"]<3: continue
-            x.update(name=str(group),signal=signal(x))
-            out.append(x)
-        return sorted(out,key=lambda z:z["score"],reverse=True)
-    sectors=aggregate("Sector")
-    themed=uni.copy()
-    themed["Theme"]=themed.apply(lambda r:theme_for(r.Company,r.Sector),axis=1)
-    themed=themed.explode("Theme")
-    themes=aggregate("Theme") if False else []
-    for group,part in themed.groupby("Theme"):
-        x=metrics(part.Ticker.tolist(),prices,bret)
-        if x and x["stocks"]>=3:
-            x.update(name=str(group),signal=signal(x)); themes.append(x)
-    themes.sort(key=lambda z:z["score"],reverse=True)
-    # Broad market breadth from Nifty 500 constituents.
-    allx=metrics(uni.Ticker.tolist(),prices,bret)
-    payload={"as_of":str(prices.index[-1].date()),"generated_at":datetime.now(ZoneInfo("Asia/Kolkata")).isoformat(timespec="minutes"),
-      "source":"Nifty 500 constituents + Yahoo Finance EOD prices","market_breadth50":allx["breadth50"] if allx else None,
-      "sectors":sectors,"themes":themes,
-      "note":"Automated end-of-day snapshot. Constituents from the Nifty Indices Nifty 500 CSV; adjusted daily prices via Yahoo Finance (unofficial, may be delayed, incomplete or rate-limited). Industry names are used as sector groups; themes are heuristic overlapping baskets derived from company/industry text. Returns are median constituent returns. Rotation score = 45% 1M relative strength vs Nifty 500 + 25% 1W return + 30% normalized 50-DMA breadth. Breadth change compares the latest session with five sessions earlier. Not investment advice."}
-    os.makedirs("data",exist_ok=True)
-    with open(OUT,"w") as f: json.dump(payload,f,separators=(",",":"))
-    print(f"Published {len(sectors)} sectors and {len(themes)} themes for {payload['as_of']}")
+    universe, used_files = download_universe()
+    tickers = universe["Ticker"].tolist() + ["^CRSLDX"]
+    prices = fetch_prices(tickers).dropna(how="all")
+    if len(prices) < 65 or "^CRSLDX" not in prices:
+        raise RuntimeError("Insufficient price history or Nifty 500 benchmark unavailable.")
+    benchmark = prices["^CRSLDX"].dropna()
+    if len(benchmark) < 64:
+        raise RuntimeError("Nifty 500 benchmark history is incomplete.")
+    b1m = float((benchmark.iloc[-1] / benchmark.iloc[-22] - 1) * 100)
+    b3m = float((benchmark.iloc[-1] / benchmark.iloc[-64] - 1) * 100)
 
-if __name__=="__main__": main()
+    def aggregate(frame, column, minimum=5):
+        rows = []
+        for group, part in frame.groupby(column):
+            x = metrics(part["Ticker"].tolist(), prices, b1m, b3m)
+            if x and x["stocks"] >= minimum:
+                x["name"] = str(group)
+                rows.append(x)
+        return sorted(rows, key=lambda z: z["score"], reverse=True)
+
+    # Retain the official index-provided broad sector grouping for the sector tab.
+    sectors = aggregate(universe, "Sector")
+    themed = universe.copy()
+    themed["Theme"] = themed.apply(
+        lambda row: [label for label, pattern in THEME_RULES
+                     if re.search(pattern, (str(row["Company"]) + " " + str(row["Sector"])).lower())]
+                    or ["Diversified & Other"], axis=1)
+    themed = themed.explode("Theme")
+    themes = aggregate(themed, "Theme")
+
+    history = []
+    if os.path.exists(HISTORY):
+        try:
+            with open(HISTORY, encoding="utf-8") as file:
+                history = json.load(file)
+        except Exception:
+            history = []
+    prior = history[-5] if len(history) >= 5 else (history[0] if history else {})
+    for key, rows in (("sectors", sectors), ("themes", themes)):
+        old = prior.get(key + "_ranks", {})
+        rows.sort(key=lambda z: z["score"], reverse=True)
+        for rank, row in enumerate(rows, 1):
+            row["rank"] = rank
+            old_rank = old.get(row["name"])
+            row["rank_change_5s"] = (old_rank - rank) if old_rank else None
+            row["signal"] = classify(row, row["rank_change_5s"] or 0)
+
+    allx = metrics(universe["Ticker"].tolist(), prices, b1m, b3m)
+    as_of = str(prices.index[-1].date())
+    generated = datetime.now(ZoneInfo("Asia/Kolkata")).isoformat(timespec="minutes")
+    payload = {
+        "as_of": as_of, "generated_at": generated,
+        "source": "Nifty Indices constituent files + Yahoo Finance adjusted EOD prices",
+        "universe_count": int(len(universe)), "universe_files": used_files,
+        "market_breadth50": allx["breadth50"] if allx else None,
+        "sectors": sectors, "themes": themes,
+        "note": "Automated end-of-day snapshot. Universe is the deduplicated union of available official Nifty Indices constituent CSVs (Nifty 1000, Nifty 500, Midcap 150, Smallcap 250 and Microcap 250). Daily adjusted prices are obtained via Yahoo Finance/yfinance, an unofficial feed that may be delayed, incomplete or rate-limited. Sector names follow the downloaded constituent files; themes are overlapping keyword-screened baskets, not official NSE classifications. Returns are median constituent returns. Score blends 1M and 3M relative strength vs Nifty 500, 1W return and 50-DMA breadth. Rank movement compares with the fifth prior saved snapshot when available. Screening labels are not trade recommendations."
+    }
+    os.makedirs("data", exist_ok=True)
+    with open(OUT, "w", encoding="utf-8") as file:
+        json.dump(payload, file, separators=(",", ":"))
+    snapshot = {"as_of": as_of,
+                "sectors_ranks": {r["name"]: r["rank"] for r in sectors},
+                "themes_ranks": {r["name"]: r["rank"] for r in themes}}
+    history = [h for h in history if h.get("as_of") != as_of]
+    history.append(snapshot)
+    with open(HISTORY, "w", encoding="utf-8") as file:
+        json.dump(history[-45:], file, separators=(",", ":"))
+    print(f"Published {len(universe)} securities, {len(sectors)} sectors and {len(themes)} themes for {as_of}")
+
+if __name__ == "__main__":
+    main()
