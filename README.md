@@ -1,12 +1,12 @@
 # Rotation Radar — India
 
-A static dashboard for end-of-day sector and theme rotation using Nifty 500 constituents.
+A static dashboard for end-of-day sector and theme rotation using the official NSE main-board equity universe (EQ/BE/BZ/BL series), supplemented by broad Nifty index constituents.
 
 ## Automatic refresh
 GitHub Actions is scheduled for 18:00 India time on weekdays (12:30 UTC), with a manual **Run workflow** option. It downloads the latest Nifty 500 constituent/industry CSV and daily adjusted prices, calculates the dashboard metrics, commits `data/rotation.json`, and deploys the site to GitHub Pages.
 
 ## Data caveats
-- Constituents/industry classification: Nifty Indices Nifty 500 CSV.
+- Universe: official NSE equity master (EQ/BE/BZ/BL series), supplemented by Nifty 500 and other broad-market Nifty constituent CSVs. Nifty-provided industry labels are retained; other NSE-listed names currently appear under Unclassified until a dependable industry map is available.
 - Daily prices: Yahoo Finance via yfinance; unofficial, not an exchange-authorized feed. It can be delayed, incomplete, rate-limited or change format.
 - Themes are heuristic overlapping baskets inferred from company names and industry labels; they are not official NSE thematic indices.
 - No data is fabricated. The pipeline fails rather than publishing an empty/partial snapshot when key source data is unavailable.
