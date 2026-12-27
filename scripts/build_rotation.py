@@ -314,7 +314,7 @@ def fetch_recent_mainboard_ipos():
     def number(value):
         if pd.isna(value):
             return None
-        cleaned = re.sub(r"[^0-9.\\-]", "", str(value).replace(",", ""))
+        cleaned = re.sub(r"[^0-9.\-]", "", str(value).replace(",", ""))
         try:
             return float(cleaned) if cleaned not in ("", "-", ".", "-.") else None
         except (TypeError, ValueError):
@@ -323,7 +323,7 @@ def fetch_recent_mainboard_ipos():
     def percentage(value):
         if pd.isna(value):
             return None
-        match = re.search(r"[-+]?\\d+(?:\\.\\d+)?", str(value))
+        match = re.search(r"[-+]?\d+(?:\.\d+)?", str(value))
         return float(match.group()) if match else None
 
     errors = []
@@ -368,10 +368,10 @@ def fetch_recent_mainboard_ipos():
                 # The ET mainboard-specific tracker sometimes appends "Mainboard" to company names.
                 if category and "mainboard" not in category and "main board" not in category:
                     continue
-                if not category and not re.search(r"main\\s*board", raw_company, re.I) and "mainboard" not in url:
+                if not category and not re.search(r"main\s*board", raw_company, re.I) and "mainboard" not in url:
                     continue
-                company = re.sub(r"\\s*main\\s*board\\s*$", "", raw_company, flags=re.I).strip()
-                company = re.sub(r"\\s*mainboard\\s*$", "", company, flags=re.I).strip()
+                company = re.sub(r"\s*main\s*board\s*$", "", raw_company, flags=re.I).strip()
+                company = re.sub(r"\s*mainboard\s*$", "", company, flags=re.I).strip()
                 issue, listing, ltp = number(row[mapping["issue"]]), number(row[mapping["listing"]]), number(row[mapping["ltp"]])
                 gain = percentage(row[mapping["gain"]]) if "gain" in mapping else None
                 listing_gain = percentage(row[mapping["listing_gain"]]) if "listing_gain" in mapping else None
