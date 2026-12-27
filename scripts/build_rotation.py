@@ -289,6 +289,51 @@ def classify(x, rank_change):
     if weakening: return "Weakening"
     return "Mixed"
 
+
+def fetch_recent_mainboard_ipos():
+    """Fetch mainboard IPO listings from ET's daily recently-listed tracker."""
+    url = "https://economictimes.indiatimes.com/markets/ipo/recently-listed/mainboard"
+    try:
+        response = requests.get(url, headers={**HEADERS, "User-Agent": "Mozilla/5.0"}, timeout=35)
+        response.raise_for_status()
+        tables = pd.read_html(io.StringIO(response.text))
+        if not tables:
+            raise ValueError("IPO tracker table not found")
+        frame = max(tables, key=len).copy()
+        frame.columns = [str(c).strip() for c in frame.columns]
+        required = ["Company Name", "Listing Date", "Issue Price", "Listing Price", "LTP"]
+        if not all(c in frame.columns for c in required):
+            raise ValueError(f"Unexpected IPO tracker columns: {list(frame.columns)}")
+        frame["Listing Date"] = pd.to_datetime(frame["Listing Date"], errors="coerce", dayfirst=True)
+        today = pd.Timestamp.now(tz="Asia/Kolkata").normalize().tz_localize(None)
+        cutoff = today - pd.Timedelta(days=30)
+        frame = frame[(frame["Listing Date"] >= cutoff) & (frame["Listing Date"] <= today)].copy()
+        def number(value):
+            cleaned = re.sub(r"[^0-9.\\-]", "", str(value))
+            try: return float(cleaned)
+            except Exception: return None
+        rows = []
+        for _, row in frame.iterrows():
+            company = re.sub(r"\\s*Mainboard\\s*$", "", str(row["Company Name"]), flags=re.I).strip()
+            issue, listing, ltp = [number(row[c]) for c in ["Issue Price", "Listing Price", "LTP"]]
+            def pct_value(v):
+                if v is None: return None
+                m = re.search(r"[-+]?\\d+(?:\\.\\d+)?", str(v))
+                return float(m.group()) if m else None
+            gain = pct_value(row.get("Gain as of Today"))
+            listing_gain = pct_value(row.get("Listing Day Performance"))
+            rows.append({
+                "company": company, "listing_date": row["Listing Date"].strftime("%Y-%m-%d"),
+                "issue_size": str(row.get("Issue Size *", "")),
+                "issue_price": issue, "listing_price": listing, "ltp": ltp,
+                "gain_pct": gain if gain is not None else (round((ltp / issue - 1) * 100, 2) if ltp and issue else None),
+                "listing_gain_pct": listing_gain if listing_gain is not None else (round((listing / issue - 1) * 100, 2) if listing and issue else None)
+            })
+        return sorted(rows, key=lambda x: x["listing_date"], reverse=True), "Economic Times recently-listed mainboard IPO tracker"
+    except Exception as exc:
+        print(f"IPO tracker unavailable: {exc}")
+        return [], "IPO feed temporarily unavailable"
+
 def main():
     universe, used_files, parsed_counts = download_universe()
     tickers = universe["Ticker"].tolist() + ["^CRSLDX"]
@@ -353,6 +398,7 @@ def main():
             row["signal"] = classify(row, row["rank_change_5s"] or 0)
 
     allx = metrics(universe["Ticker"].tolist(), prices, b1m, b3m)
+    ipos, ipo_source = fetch_recent_mainboard_ipos()
     as_of = str(prices.index[-1].date())
     generated = datetime.now(ZoneInfo("Asia/Kolkata")).isoformat(timespec="minutes")
     payload = {
@@ -360,7 +406,7 @@ def main():
         "source": "Nifty Indices constituent files + Yahoo Finance adjusted EOD prices",
         "universe_count": int(len(universe)), "price_coverage_count": int(len(priced_tickers)), "price_coverage_pct": round(price_coverage * 100, 1), "universe_files": used_files, "file_constituent_counts": parsed_counts,
         "market_breadth50": allx["breadth50"] if allx else None,
-        "sectors": sectors, "themes": themes,
+        "sectors": sectors, "themes": themes, "ipos": ipos, "ipo_source": ipo_source,
         "note": "Automated end-of-day snapshot. Universe combines the official NSE main-board equity master (EQ/BE/BZ/BL series) with published Nifty broad-market constituent lists without duplicates. Nifty-provided industry labels are retained; other NSE-listed stocks are currently classified as Unclassified until a reliable industry mapping is available. Daily adjusted prices are obtained via Yahoo Finance/yfinance, an unofficial feed that may be delayed, incomplete or rate-limited. Sector names follow the downloaded constituent files; themes are overlapping keyword-screened baskets, not official NSE classifications. Returns are median constituent returns. Score blends 1M and 3M relative strength vs Nifty 500, 1W return and 50-DMA breadth. Rank movement compares with the fifth prior saved snapshot when available. Screening labels are not trade recommendations."
     }
     os.makedirs("data", exist_ok=True)
