@@ -374,7 +374,8 @@ def fetch_recent_mainboard_ipos():
                     continue
                 company = re.sub(r"\s*main\s*board\s*$", "", raw_company, flags=re.I).strip()
                 company = re.sub(r"\s*mainboard\s*$", "", company, flags=re.I).strip()
-                issue, listing = number(row[mapping["issue"]]), number(row[mapping["listing"]])
+                issue = number(row[mapping["issue"]])
+                listing = number(row[mapping["listing"]]) if "listing" in mapping else None
                 ltp = number(row[mapping["ltp"]]) if "ltp" in mapping else listing
                 gain = percentage(row[mapping["gain"]]) if "gain" in mapping else None
                 listing_gain = percentage(row[mapping["listing_gain"]]) if "listing_gain" in mapping else None
