@@ -175,7 +175,7 @@ def fetch_prices(tickers):
         batch = tickers[start:start + 35]
         for attempt in range(3):
             try:
-                raw = yf.download(batch, period="9mo", interval="1d", auto_adjust=True,
+                raw = yf.download(batch, period="1y", interval="1d", auto_adjust=True,
                                   progress=False, threads=False, group_by="ticker")
                 if raw.empty:
                     raise RuntimeError("empty response")
@@ -267,15 +267,22 @@ def stock_leaders(symbols, prices, benchmark):
         # Improving requires positive relative strength over 1M and 1W, with RS still rising.
         improving = rs1m > 0 and rs1w > 0 and rs_change > 0
         score = 0.35 * rs1m + 0.20 * rs1w + 0.20 * rs_change + 0.15 * rs_acceleration + 0.10 * ret3m
+        ma20 = float(series.rolling(20).mean().iloc[-1])
+        ma50 = float(series.rolling(50).mean().iloc[-1])
+        high52 = float(series.tail(252).max())
+        high20 = float(series.tail(20).max())
         rows.append({
-            "symbol": ticker.removesuffix(".NS"),
+            "symbol": ticker.removesuffix(".NS"), "price": round(now, 2),
             "ret_1w": round(ret1w, 2), "ret_1m": round(ret1m, 2),
             "ret_3m": round(ret3m, 2), "rs_1w": round(rs1w, 2),
             "rs_1m": round(rs1m, 2), "rs_change_5s": round(rs_change, 2),
             "rs_acceleration_5s": round(rs_acceleration, 2),
+            "above_20dma": bool(now > ma20), "above_50dma": bool(now > ma50),
+            "distance_20d_high": round((now / high20 - 1) * 100, 2) if high20 else None,
+            "distance_52w_high": round((now / high52 - 1) * 100, 2) if high52 else None,
             "improving_rs": bool(improving), "score": round(score, 2)
         })
-    return sorted(rows, key=lambda x: (x["rs_acceleration_5s"] > 0, x["rs_acceleration_5s"], x["improving_rs"], x["score"]), reverse=True)[:30]
+    return sorted(rows, key=lambda x: (x["rs_acceleration_5s"] > 0, x["rs_acceleration_5s"], x["improving_rs"], x["score"]), reverse=True)
 
 def classify(x, rank_change):
     # Rank change is positive when a group has climbed the table.
@@ -403,27 +410,7 @@ def fetch_recent_mainboard_ipos():
         except Exception as exc:
             errors.append(f"{url}: {exc}")
             print(f"IPO source attempt failed: {url}: {exc}")
-    # Last successful public tracker snapshot (27 Dec 2026). Used only if all live
-    # endpoints fail; source is labelled so the UI never implies these are live quotes.
-    fallback_rows = [
-        {"company":"Ujin Pharma","listing_date":"2026-12-24","issue_size":"₹293.02 Cr","issue_price":153.0,"listing_price":165.05,"ltp":166.86,"gain_pct":0.85,"listing_gain_pct":7.88},
-        {"company":"Hotel Polo Towers","listing_date":"2026-12-24","issue_size":"₹418 Cr","issue_price":268.0,"listing_price":241.0,"ltp":242.0,"gain_pct":0.48,"listing_gain_pct":-10.07},
-        {"company":"APPL Containers","listing_date":"2026-12-24","issue_size":"₹306.72 Cr","issue_price":819.0,"listing_price":865.0,"ltp":974.0,"gain_pct":12.23,"listing_gain_pct":5.62},
-        {"company":"Carlsberg India","listing_date":"2026-12-24","issue_size":"₹3,672 Cr","issue_price":425.0,"listing_price":510.0,"ltp":503.8,"gain_pct":-1.22,"listing_gain_pct":20.0},
-        {"company":"Sillverton Industries","listing_date":"2026-12-23","issue_size":"₹425 Cr","issue_price":72.0,"listing_price":70.9,"ltp":73.02,"gain_pct":2.96,"listing_gain_pct":-1.53},
-        {"company":"Svatantra Microfin","listing_date":"2026-12-23","issue_size":"₹2,114 Cr","issue_price":110.0,"listing_price":112.1,"ltp":112.06,"gain_pct":-0.04,"listing_gain_pct":1.91},
-        {"company":"Oravel Stays","listing_date":"2026-12-18","issue_size":"₹3,350 Cr","issue_price":13.0,"listing_price":13.5,"ltp":17.23,"gain_pct":13.04,"listing_gain_pct":3.85},
-        {"company":"Atomberg Technologies","listing_date":"2026-12-18","issue_size":"₹1,329 Cr","issue_price":127.0,"listing_price":166.0,"ltp":172.54,"gain_pct":10.0,"listing_gain_pct":30.71},
-        {"company":"Social Worth Technologies","listing_date":"2026-12-17","issue_size":"₹1,418 Cr","issue_price":179.0,"listing_price":177.95,"ltp":212.71,"gain_pct":12.84,"listing_gain_pct":-0.59},
-        {"company":"Lalbaba Engineering","listing_date":"2026-12-17","issue_size":"₹967 Cr","issue_price":422.0,"listing_price":530.05,"ltp":566.95,"gain_pct":-8.88,"listing_gain_pct":25.6},
-    ]
-    today = pd.Timestamp.now(tz="Asia/Kolkata").normalize().tz_localize(None)
-    cutoff = today - pd.Timedelta(days=30)
-    fallback_rows = [row for row in fallback_rows if cutoff <= pd.Timestamp(row["listing_date"]) <= today]
-    if fallback_rows:
-        print(f"Using {len(fallback_rows)} dated IPO snapshot rows; live sources unavailable")
-        return fallback_rows, "Economic Times verified snapshot (27 Dec 2026; prices may be stale)"
-    return [], "IPO feed unavailable: " + " | ".join(errors)
+    return [], "Live IPO sources unavailable: " + " | ".join(errors)
 
 def main():
     universe, used_files, parsed_counts = download_universe()
@@ -479,6 +466,7 @@ def main():
         except Exception:
             history = []
     prior = history[-5] if len(history) >= 5 else (history[0] if history else {})
+    prior20 = history[-20] if len(history) >= 20 else (history[0] if history else {})
     for key, rows in (("sectors", sectors), ("themes", themes)):
         old = prior.get(key + "_ranks", {})
         rows.sort(key=lambda z: z["score"], reverse=True)
@@ -486,7 +474,13 @@ def main():
             row["rank"] = rank
             old_rank = old.get(row["name"])
             row["rank_change_5s"] = (old_rank - rank) if old_rank else None
+            old20_rank = prior20.get(key + "_ranks", {}).get(row["name"])
+            row["rank_change_20s"] = (old20_rank - rank) if old20_rank else None
             row["signal"] = classify(row, row["rank_change_5s"] or 0)
+            recent_signals = [snap.get(key + "_signals", {}).get(row["name"]) for snap in history[-19:]]
+            recent_signals = [v for v in recent_signals if v]
+            row["leading_sessions_20"] = recent_signals.count("Leading") + (1 if row["signal"] == "Leading" else 0)
+            row["improving_sessions_20"] = recent_signals.count("Improving") + (1 if row["signal"] == "Improving" else 0)
 
     allx = metrics(universe["Ticker"].tolist(), prices, b1m, b3m)
     ipos, ipo_source = fetch_recent_mainboard_ipos()
@@ -496,6 +490,7 @@ def main():
         "as_of": as_of, "generated_at": generated,
         "source": "Nifty Indices constituent files + Yahoo Finance adjusted EOD prices",
         "universe_count": int(len(universe)), "price_coverage_count": int(len(priced_tickers)), "price_coverage_pct": round(price_coverage * 100, 1), "universe_files": used_files, "file_constituent_counts": parsed_counts,
+        "market_breadth20": allx["breadth20"] if allx else None,
         "market_breadth50": allx["breadth50"] if allx else None,
         "sectors": sectors, "themes": themes, "ipos": ipos, "ipo_source": ipo_source,
         "note": "Automated end-of-day snapshot. Universe combines the official NSE main-board equity master (EQ/BE/BZ/BL series) with published Nifty broad-market constituent lists without duplicates. Nifty-provided industry labels are retained; other NSE-listed stocks are currently classified as Unclassified until a reliable industry mapping is available. Daily adjusted prices are obtained via Yahoo Finance/yfinance, an unofficial feed that may be delayed, incomplete or rate-limited. Sector names follow the downloaded constituent files; themes are overlapping keyword-screened baskets, not official NSE classifications. Returns are median constituent returns. Score blends 1M and 3M relative strength vs Nifty 500, 1W return and 50-DMA breadth. Rank movement compares with the fifth prior saved snapshot when available. Screening labels are not trade recommendations."
@@ -505,7 +500,9 @@ def main():
         json.dump(payload, file, separators=(",", ":"))
     snapshot = {"as_of": as_of,
                 "sectors_ranks": {r["name"]: r["rank"] for r in sectors},
-                "themes_ranks": {r["name"]: r["rank"] for r in themes}}
+                "themes_ranks": {r["name"]: r["rank"] for r in themes},
+                "sectors_signals": {r["name"]: r["signal"] for r in sectors},
+                "themes_signals": {r["name"]: r["signal"] for r in themes}}
     history = [h for h in history if h.get("as_of") != as_of]
     history.append(snapshot)
     with open(HISTORY, "w", encoding="utf-8") as file:
