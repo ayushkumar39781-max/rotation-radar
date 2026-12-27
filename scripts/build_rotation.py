@@ -291,45 +291,97 @@ def classify(x, rank_change):
 
 
 def fetch_recent_mainboard_ipos():
-    """Fetch mainboard IPO listings from ET's daily recently-listed tracker."""
+    """Fetch recently listed mainboard IPOs from ET's daily tracker."""
     url = "https://economictimes.indiatimes.com/markets/ipo/recently-listed/mainboard"
     try:
-        response = requests.get(url, headers={**HEADERS, "User-Agent": "Mozilla/5.0"}, timeout=35)
+        response = requests.get(
+            url, headers={**HEADERS, "User-Agent": "Mozilla/5.0"}, timeout=35
+        )
         response.raise_for_status()
         tables = pd.read_html(io.StringIO(response.text))
         if not tables:
             raise ValueError("IPO tracker table not found")
-        frame = max(tables, key=len).copy()
-        frame.columns = [str(c).strip() for c in frame.columns]
-        required = ["Company Name", "Listing Date", "Issue Price", "Listing Price", "LTP"]
-        if not all(c in frame.columns for c in required):
-            raise ValueError(f"Unexpected IPO tracker columns: {list(frame.columns)}")
-        frame["Listing Date"] = pd.to_datetime(frame["Listing Date"], errors="coerce", dayfirst=True)
+
+        # ET sometimes publishes multi-row headers; flatten them before matching.
+        frame = None
+        aliases = {
+            "company": ("company name", "ipo name", "company"),
+            "date": ("listing date", "listingdate"),
+            "issue": ("issue price", "offerprice", "offer price"),
+            "listing": ("listing price", "listingprice", "listing price"),
+            "ltp": ("ltp", "current price", "currentprice"),
+            "gain": ("gain as of today", "current gain %", "% change"),
+            "listing_gain": ("listing day performance", "listing gain %", "listingprice change %"),
+            "issue_size": ("issue size", "issue size *"),
+            "category": ("category", "ipo type", "segment", "board")
+        }
+
+        def norm(value):
+            return re.sub(r"[^a-z0-9]+", " ", str(value).lower()).strip()
+
+        selected = {}
+        for candidate in sorted(tables, key=len, reverse=True):
+            cols = []
+            for col in candidate.columns:
+                if isinstance(col, tuple):
+                    cols.append(" ".join(str(part) for part in col if str(part) != "nan"))
+                else:
+                    cols.append(str(col))
+            mapping = {}
+            for key, choices in aliases.items():
+                for idx, col in enumerate(cols):
+                    ncol = norm(col)
+                    if any(norm(choice) == ncol or norm(choice) in ncol for choice in choices):
+                        mapping[key] = candidate.columns[idx]
+                        break
+            if all(key in mapping for key in ("company", "date", "issue", "listing", "ltp")):
+                frame = candidate.copy()
+                selected = mapping
+                break
+        if frame is None:
+            raise ValueError("Could not identify IPO columns in tracker tables")
+
+        frame["__listing_date"] = pd.to_datetime(frame[selected["date"]], errors="coerce", dayfirst=True)
         today = pd.Timestamp.now(tz="Asia/Kolkata").normalize().tz_localize(None)
         cutoff = today - pd.Timedelta(days=30)
-        frame = frame[(frame["Listing Date"] >= cutoff) & (frame["Listing Date"] <= today)].copy()
+        frame = frame[(frame["__listing_date"] >= cutoff) & (frame["__listing_date"] <= today)].copy()
+
         def number(value):
-            cleaned = re.sub(r"[^0-9.\\-]", "", str(value))
-            try: return float(cleaned)
-            except Exception: return None
+            if pd.isna(value):
+                return None
+            cleaned = re.sub(r"[^0-9.\\-]", "", str(value).replace(",", ""))
+            try:
+                return float(cleaned) if cleaned not in ("", "-", ".", "-.") else None
+            except (TypeError, ValueError):
+                return None
+
+        def percentage(value):
+            if pd.isna(value):
+                return None
+            match = re.search(r"[-+]?\\d+(?:\\.\\d+)?", str(value))
+            return float(match.group()) if match else None
+
         rows = []
         for _, row in frame.iterrows():
-            company = re.sub(r"\\s*Mainboard\\s*$", "", str(row["Company Name"]), flags=re.I).strip()
-            issue, listing, ltp = [number(row[c]) for c in ["Issue Price", "Listing Price", "LTP"]]
-            def pct_value(v):
-                if v is None: return None
-                m = re.search(r"[-+]?\\d+(?:\\.\\d+)?", str(v))
-                return float(m.group()) if m else None
-            gain = pct_value(row.get("Gain as of Today"))
-            listing_gain = pct_value(row.get("Listing Day Performance"))
+            company = re.sub(r"\\s*Mainboard\\s*$", "", str(row[selected["company"]]), flags=re.I).strip()
+            if "category" in selected and "mainboard" not in str(row[selected["category"]]).lower():
+                continue
+            issue = number(row[selected["issue"]])
+            listing = number(row[selected["listing"]])
+            ltp = number(row[selected["ltp"]])
+            gain = percentage(row[selected["gain"]]) if "gain" in selected else None
+            listing_gain = percentage(row[selected["listing_gain"]]) if "listing_gain" in selected else None
             rows.append({
-                "company": company, "listing_date": row["Listing Date"].strftime("%Y-%m-%d"),
-                "issue_size": str(row.get("Issue Size *", "")),
-                "issue_price": issue, "listing_price": listing, "ltp": ltp,
-                "gain_pct": gain if gain is not None else (round((ltp / issue - 1) * 100, 2) if ltp and issue else None),
-                "listing_gain_pct": listing_gain if listing_gain is not None else (round((listing / issue - 1) * 100, 2) if listing and issue else None)
+                "company": company,
+                "listing_date": row["__listing_date"].strftime("%Y-%m-%d"),
+                "issue_size": str(row[selected["issue_size"]]) if "issue_size" in selected else "",
+                "issue_price": issue,
+                "listing_price": listing,
+                "ltp": ltp,
+                "gain_pct": gain if gain is not None else (round((ltp / issue - 1) * 100, 2) if ltp is not None and issue else None),
+                "listing_gain_pct": listing_gain if listing_gain is not None else (round((listing / issue - 1) * 100, 2) if listing is not None and issue else None)
             })
-        return sorted(rows, key=lambda x: x["listing_date"], reverse=True), "Economic Times recently-listed mainboard IPO tracker"
+        return sorted(rows, key=lambda item: item["listing_date"], reverse=True), "Economic Times recently-listed mainboard IPO tracker"
     except Exception as exc:
         print(f"IPO tracker unavailable: {exc}")
         return [], "IPO feed temporarily unavailable"
