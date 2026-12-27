@@ -349,7 +349,7 @@ def fetch_recent_mainboard_ipos():
         def number(value):
             if pd.isna(value):
                 return None
-            cleaned = re.sub(r"[^0-9.\\-]", "", str(value).replace(",", ""))
+            cleaned = re.sub(r"[^0-9.\-]", "", str(value).replace(",", ""))
             try:
                 return float(cleaned) if cleaned not in ("", "-", ".", "-.") else None
             except (TypeError, ValueError):
@@ -358,12 +358,12 @@ def fetch_recent_mainboard_ipos():
         def percentage(value):
             if pd.isna(value):
                 return None
-            match = re.search(r"[-+]?\\d+(?:\\.\\d+)?", str(value))
+            match = re.search(r"[-+]?\d+(?:\.\d+)?", str(value))
             return float(match.group()) if match else None
 
         rows = []
         for _, row in frame.iterrows():
-            company = re.sub(r"\\s*Mainboard\\s*$", "", str(row[selected["company"]]), flags=re.I).strip()
+            company = re.sub(r"\s*Mainboard\s*$", "", str(row[selected["company"]]), flags=re.I).strip()
             if "category" in selected and "mainboard" not in str(row[selected["category"]]).lower():
                 continue
             issue = number(row[selected["issue"]])
