@@ -297,7 +297,6 @@ def fetch_recent_mainboard_ipos():
         "https://www.chittorgarh.com/ipo/ipo_dashboard.asp",
         "https://www.chittorgarh.com/ipo/ipo_list.asp",
         "https://ai.economictimes.indiatimes.com/markets/ipo/recently-listed/mainboard",
-        "https://economictimes.indiatimes.com/markets/ipo/recently-listed/mainboard",
     ]
     aliases = {
         "company": ("company name", "ipo name", "company", "issuer name", "name of the company"),
@@ -308,7 +307,7 @@ def fetch_recent_mainboard_ipos():
         "gain": ("gain as of today", "current gain %", "current gain", "gain %"),
         "listing_gain": ("listing day performance", "listing gain %", "listingprice change %"),
         "issue_size": ("issue size", "issue size *"),
-        "category": ("category", "ipo type", "segment", "board"),
+        "category": ("category", "ipo type", "segment", "board", "issue type", "exchange platform", "listing platform"),
     }
 
     def norm(value):
@@ -355,7 +354,7 @@ def fetch_recent_mainboard_ipos():
                         if any(norm(choice) == nc or norm(choice) in nc for choice in choices):
                             found[key] = candidate.columns[idx]
                             break
-                if all(key in found for key in ("company", "date", "issue", "listing")):
+                if all(key in found for key in ("company", "date", "issue")):
                     chosen, mapping = candidate.copy(), found
                     break
             if chosen is None:
@@ -369,9 +368,9 @@ def fetch_recent_mainboard_ipos():
                 raw_company = str(row[mapping["company"]]).strip()
                 category = str(row[mapping["category"]]).lower() if "category" in mapping else ""
                 # The ET mainboard-specific tracker sometimes appends "Mainboard" to company names.
-                if category and "mainboard" not in category and "main board" not in category:
+                if category and any(token in category for token in ("sme", "emerge", "bse sme", "nse sme")):
                     continue
-                if not category and not re.search(r"main\s*board", raw_company, re.I) and "mainboard" not in url:
+                if not category and not re.search(r"main\s*board", raw_company, re.I) and "mainboard" not in url and "chittorgarh.com" not in url:
                     continue
                 company = re.sub(r"\s*main\s*board\s*$", "", raw_company, flags=re.I).strip()
                 company = re.sub(r"\s*mainboard\s*$", "", company, flags=re.I).strip()
