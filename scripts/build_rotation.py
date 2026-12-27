@@ -87,6 +87,39 @@ def parse_constituent_csv(content, filename):
         raise ValueError(f"Only {len(part)} valid constituents parsed from {filename}")
     return part
 
+def download_nse_equity_master():
+    """Load the official NSE main-board equity master; EQ/BE/BZ/BL series only."""
+    url = "https://nsearchives.nseindia.com/content/equities/EQUITY_L.csv"
+    response = requests.get(url, headers=HEADERS, timeout=45)
+    response.raise_for_status()
+    if not response.content or response.content.lstrip().lower().startswith((b"<!doctype html", b"<html")):
+        raise ValueError("NSE equity master returned HTML instead of CSV")
+    frame = pd.read_csv(io.BytesIO(response.content), encoding="utf-8-sig")
+    frame.columns = [str(c).strip() for c in frame.columns]
+    normalized = {re.sub(r"[^a-z]", "", c.lower()): c for c in frame.columns}
+    symbol_col = normalized.get("symbol")
+    series_col = normalized.get("series")
+    company_col = normalized.get("nameofcompany") or normalized.get("companyname")
+    if not symbol_col or not series_col:
+        raise ValueError(f"Unexpected NSE equity master columns: {list(frame.columns)}")
+    if not company_col:
+        company_col = symbol_col
+    part = frame[[symbol_col, series_col, company_col]].copy()
+    part.columns = ["Symbol", "Series", "Company"]
+    part["Symbol"] = part["Symbol"].astype(str).str.strip().str.upper()
+    part["Series"] = part["Series"].astype(str).str.strip().str.upper()
+    part["Company"] = part["Company"].astype(str).str.strip()
+    part = part[part["Series"].isin(["EQ", "BE", "BZ", "BL"])]
+    part = part[part["Symbol"].str.match(r"^[A-Z0-9&-]+$", na=False)]
+    part = part.drop_duplicates("Symbol")
+    part["Sector"] = "Unclassified"
+    part["Ticker"] = part["Symbol"] + ".NS"
+    if len(part) < 1000:
+        raise ValueError(f"NSE equity master unexpectedly small: {len(part)} eligible symbols")
+    print(f"Parsed official NSE equity master: {len(part)} active main-board equity symbols")
+    return part[["Symbol", "Company", "Sector", "Ticker"]]
+
+
 def download_universe():
     frames, used, failures = [], [], []
     parsed_counts = {}
@@ -119,8 +152,16 @@ def download_universe():
         except Exception as exc:
             failures.append(f"{filename}: {exc}")
             print(f"Universe file unavailable: {filename}: {exc}")
-    # Combine published broad-market constituents; remove overlaps.
-    # Nifty 1000 has no stable public constituent CSV endpoint at present.
+    # Add the full official NSE main-board equity master, not just Nifty index members.
+    try:
+        nse_master = download_nse_equity_master()
+        frames.append(nse_master)
+        used.append("NSE EQUITY_L.csv (EQ/BE/BZ/BL)")
+        parsed_counts["NSE EQUITY_L.csv (EQ/BE/BZ/BL)"] = len(nse_master)
+    except Exception as exc:
+        failures.append(f"NSE equity master: {exc}")
+        print(f"WARNING: NSE equity master unavailable: {exc}")
+    # Prefer Nifty-provided industry labels when a symbol appears in both sources.
     universe = pd.concat(frames, ignore_index=True).drop_duplicates("Symbol", keep="first")
     if len(universe) < 500:
         raise RuntimeError(f"Broad universe unexpectedly small ({len(universe)}); refusing to publish. " + " | ".join(failures))
@@ -320,7 +361,7 @@ def main():
         "universe_count": int(len(universe)), "price_coverage_count": int(len(priced_tickers)), "price_coverage_pct": round(price_coverage * 100, 1), "universe_files": used_files, "file_constituent_counts": parsed_counts,
         "market_breadth50": allx["breadth50"] if allx else None,
         "sectors": sectors, "themes": themes,
-        "note": "Automated end-of-day snapshot. Universe combines published Nifty 500, Nifty MidSmallcap 400, Nifty Smallcap 500, Microcap 250 and available Midcap 150/Smallcap 250 constituents without duplicates. Daily adjusted prices are obtained via Yahoo Finance/yfinance, an unofficial feed that may be delayed, incomplete or rate-limited. Sector names follow the downloaded constituent files; themes are overlapping keyword-screened baskets, not official NSE classifications. Returns are median constituent returns. Score blends 1M and 3M relative strength vs Nifty 500, 1W return and 50-DMA breadth. Rank movement compares with the fifth prior saved snapshot when available. Screening labels are not trade recommendations."
+        "note": "Automated end-of-day snapshot. Universe combines the official NSE main-board equity master (EQ/BE/BZ/BL series) with published Nifty broad-market constituent lists without duplicates. Nifty-provided industry labels are retained; other NSE-listed stocks are currently classified as Unclassified until a reliable industry mapping is available. Daily adjusted prices are obtained via Yahoo Finance/yfinance, an unofficial feed that may be delayed, incomplete or rate-limited. Sector names follow the downloaded constituent files; themes are overlapping keyword-screened baskets, not official NSE classifications. Returns are median constituent returns. Score blends 1M and 3M relative strength vs Nifty 500, 1W return and 50-DMA breadth. Rank movement compares with the fifth prior saved snapshot when available. Screening labels are not trade recommendations."
     }
     os.makedirs("data", exist_ok=True)
     with open(OUT, "w", encoding="utf-8") as file:
