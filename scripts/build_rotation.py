@@ -291,100 +291,109 @@ def classify(x, rank_change):
 
 
 def fetch_recent_mainboard_ipos():
-    """Fetch recently listed mainboard IPOs from ET's daily tracker."""
-    url = "https://economictimes.indiatimes.com/markets/ipo/recently-listed/mainboard"
-    try:
-        response = requests.get(
-            url, headers={**HEADERS, "User-Agent": "Mozilla/5.0"}, timeout=35
-        )
-        response.raise_for_status()
-        tables = pd.read_html(io.StringIO(response.text))
-        if not tables:
-            raise ValueError("IPO tracker table not found")
+    """Fetch mainboard IPO listings from the ET tracker, with its current and legacy hosts."""
+    urls = [
+        "https://ai.economictimes.indiatimes.com/markets/ipo/recently-listed/mainboard",
+        "https://economictimes.indiatimes.com/markets/ipo/recently-listed/mainboard",
+    ]
+    aliases = {
+        "company": ("company name", "ipo name", "company"),
+        "date": ("listing date", "listingdate"),
+        "issue": ("issue price", "issueprice", "offer price", "offerprice"),
+        "listing": ("listing price", "listingprice"),
+        "ltp": ("ltp", "current price", "currentprice"),
+        "gain": ("gain as of today", "current gain %", "current gain", "gain %"),
+        "listing_gain": ("listing day performance", "listing gain %", "listingprice change %"),
+        "issue_size": ("issue size", "issue size *"),
+        "category": ("category", "ipo type", "segment", "board"),
+    }
 
-        # ET sometimes publishes multi-row headers; flatten them before matching.
-        frame = None
-        aliases = {
-            "company": ("company name", "ipo name", "company"),
-            "date": ("listing date", "listingdate"),
-            "issue": ("issue price", "offerprice", "offer price"),
-            "listing": ("listing price", "listingprice", "listing price"),
-            "ltp": ("ltp", "current price", "currentprice"),
-            "gain": ("gain as of today", "current gain %", "% change"),
-            "listing_gain": ("listing day performance", "listing gain %", "listingprice change %"),
-            "issue_size": ("issue size", "issue size *"),
-            "category": ("category", "ipo type", "segment", "board")
-        }
+    def norm(value):
+        return re.sub(r"[^a-z0-9]+", " ", str(value).lower()).strip()
 
-        def norm(value):
-            return re.sub(r"[^a-z0-9]+", " ", str(value).lower()).strip()
+    def number(value):
+        if pd.isna(value):
+            return None
+        cleaned = re.sub(r"[^0-9.\\-]", "", str(value).replace(",", ""))
+        try:
+            return float(cleaned) if cleaned not in ("", "-", ".", "-.") else None
+        except (TypeError, ValueError):
+            return None
 
-        selected = {}
-        for candidate in sorted(tables, key=len, reverse=True):
-            cols = []
-            for col in candidate.columns:
-                if isinstance(col, tuple):
-                    cols.append(" ".join(str(part) for part in col if str(part) != "nan"))
-                else:
-                    cols.append(str(col))
+    def percentage(value):
+        if pd.isna(value):
+            return None
+        match = re.search(r"[-+]?\\d+(?:\\.\\d+)?", str(value))
+        return float(match.group()) if match else None
+
+    errors = []
+    for url in urls:
+        try:
+            response = requests.get(url, headers={
+                **HEADERS, "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131.0 Safari/537.36"
+            }, timeout=35)
+            response.raise_for_status()
+            tables = pd.read_html(io.StringIO(response.text))
+            if not tables:
+                raise ValueError("No HTML tables found")
+            chosen = None
             mapping = {}
-            for key, choices in aliases.items():
-                for idx, col in enumerate(cols):
-                    ncol = norm(col)
-                    if any(norm(choice) == ncol or norm(choice) in ncol for choice in choices):
-                        mapping[key] = candidate.columns[idx]
-                        break
-            if all(key in mapping for key in ("company", "date", "issue", "listing", "ltp")):
-                frame = candidate.copy()
-                selected = mapping
-                break
-        if frame is None:
-            raise ValueError("Could not identify IPO columns in tracker tables")
-
-        frame["__listing_date"] = pd.to_datetime(frame[selected["date"]], errors="coerce", dayfirst=True)
-        today = pd.Timestamp.now(tz="Asia/Kolkata").normalize().tz_localize(None)
-        cutoff = today - pd.Timedelta(days=30)
-        frame = frame[(frame["__listing_date"] >= cutoff) & (frame["__listing_date"] <= today)].copy()
-
-        def number(value):
-            if pd.isna(value):
-                return None
-            cleaned = re.sub(r"[^0-9.\-]", "", str(value).replace(",", ""))
-            try:
-                return float(cleaned) if cleaned not in ("", "-", ".", "-.") else None
-            except (TypeError, ValueError):
-                return None
-
-        def percentage(value):
-            if pd.isna(value):
-                return None
-            match = re.search(r"[-+]?\d+(?:\.\d+)?", str(value))
-            return float(match.group()) if match else None
-
-        rows = []
-        for _, row in frame.iterrows():
-            company = re.sub(r"\s*Mainboard\s*$", "", str(row[selected["company"]]), flags=re.I).strip()
-            if "category" in selected and "mainboard" not in str(row[selected["category"]]).lower():
-                continue
-            issue = number(row[selected["issue"]])
-            listing = number(row[selected["listing"]])
-            ltp = number(row[selected["ltp"]])
-            gain = percentage(row[selected["gain"]]) if "gain" in selected else None
-            listing_gain = percentage(row[selected["listing_gain"]]) if "listing_gain" in selected else None
-            rows.append({
-                "company": company,
-                "listing_date": row["__listing_date"].strftime("%Y-%m-%d"),
-                "issue_size": str(row[selected["issue_size"]]) if "issue_size" in selected else "",
-                "issue_price": issue,
-                "listing_price": listing,
-                "ltp": ltp,
-                "gain_pct": gain if gain is not None else (round((ltp / issue - 1) * 100, 2) if ltp is not None and issue else None),
-                "listing_gain_pct": listing_gain if listing_gain is not None else (round((listing / issue - 1) * 100, 2) if listing is not None and issue else None)
-            })
-        return sorted(rows, key=lambda item: item["listing_date"], reverse=True), "Economic Times recently-listed mainboard IPO tracker"
-    except Exception as exc:
-        print(f"IPO tracker unavailable: {exc}")
-        return [], "IPO feed temporarily unavailable"
+            for candidate in sorted(tables, key=len, reverse=True):
+                cols = []
+                for col in candidate.columns:
+                    if isinstance(col, tuple):
+                        cols.append(" ".join(str(part) for part in col if str(part).lower() != "nan"))
+                    else:
+                        cols.append(str(col))
+                found = {}
+                for key, choices in aliases.items():
+                    for idx, col in enumerate(cols):
+                        nc = norm(col)
+                        if any(norm(choice) == nc or norm(choice) in nc for choice in choices):
+                            found[key] = candidate.columns[idx]
+                            break
+                if all(key in found for key in ("company", "date", "issue", "listing", "ltp")):
+                    chosen, mapping = candidate.copy(), found
+                    break
+            if chosen is None:
+                raise ValueError("IPO table columns not recognized")
+            chosen["__date"] = pd.to_datetime(chosen[mapping["date"]], errors="coerce", dayfirst=True)
+            today = pd.Timestamp.now(tz="Asia/Kolkata").normalize().tz_localize(None)
+            cutoff = today - pd.Timedelta(days=30)
+            chosen = chosen[(chosen["__date"] >= cutoff) & (chosen["__date"] <= today)].copy()
+            rows = []
+            for _, row in chosen.iterrows():
+                raw_company = str(row[mapping["company"]]).strip()
+                category = str(row[mapping["category"]]).lower() if "category" in mapping else ""
+                # The ET mainboard-specific tracker sometimes appends "Mainboard" to company names.
+                if category and "mainboard" not in category and "main board" not in category:
+                    continue
+                if not category and not re.search(r"main\\s*board", raw_company, re.I) and "mainboard" not in url:
+                    continue
+                company = re.sub(r"\\s*main\\s*board\\s*$", "", raw_company, flags=re.I).strip()
+                company = re.sub(r"\\s*mainboard\\s*$", "", company, flags=re.I).strip()
+                issue, listing, ltp = number(row[mapping["issue"]]), number(row[mapping["listing"]]), number(row[mapping["ltp"]])
+                gain = percentage(row[mapping["gain"]]) if "gain" in mapping else None
+                listing_gain = percentage(row[mapping["listing_gain"]]) if "listing_gain" in mapping else None
+                rows.append({
+                    "company": company,
+                    "listing_date": row["__date"].strftime("%Y-%m-%d"),
+                    "issue_size": str(row[mapping["issue_size"]]) if "issue_size" in mapping else "",
+                    "issue_price": issue,
+                    "listing_price": listing,
+                    "ltp": ltp,
+                    "gain_pct": gain if gain is not None else (round((ltp / issue - 1) * 100, 2) if ltp is not None and issue else None),
+                    "listing_gain_pct": listing_gain if listing_gain is not None else (round((listing / issue - 1) * 100, 2) if listing is not None and issue else None),
+                })
+            if rows:
+                rows.sort(key=lambda item: item["listing_date"], reverse=True)
+                print(f"IPO feed loaded {len(rows)} mainboard listings from {url}")
+                return rows, "Economic Times recently-listed mainboard tracker"
+            raise ValueError("Tracker returned no mainboard IPO rows within the last 30 days")
+        except Exception as exc:
+            errors.append(f"{url}: {exc}")
+            print(f"IPO source attempt failed: {url}: {exc}")
+    return [], "IPO feed unavailable: " + " | ".join(errors)
 
 def main():
     universe, used_files, parsed_counts = download_universe()
