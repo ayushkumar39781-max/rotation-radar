@@ -293,15 +293,18 @@ def classify(x, rank_change):
 def fetch_recent_mainboard_ipos():
     """Fetch mainboard IPO listings from the ET tracker, with its current and legacy hosts."""
     urls = [
+        "https://www.chittorgarh.com/report/ipo_list.asp",
+        "https://www.chittorgarh.com/ipo/ipo_dashboard.asp",
+        "https://www.chittorgarh.com/ipo/ipo_list.asp",
         "https://ai.economictimes.indiatimes.com/markets/ipo/recently-listed/mainboard",
         "https://economictimes.indiatimes.com/markets/ipo/recently-listed/mainboard",
     ]
     aliases = {
-        "company": ("company name", "ipo name", "company"),
-        "date": ("listing date", "listingdate"),
-        "issue": ("issue price", "issueprice", "offer price", "offerprice"),
-        "listing": ("listing price", "listingprice"),
-        "ltp": ("ltp", "current price", "currentprice"),
+        "company": ("company name", "ipo name", "company", "issuer name", "name of the company"),
+        "date": ("listing date", "listingdate", "date of listing", "listed date"),
+        "issue": ("issue price", "issueprice", "offer price", "offerprice", "issue price (rs.)"),
+        "listing": ("listing price", "listingprice", "listing day close", "listing close", "close price"),
+        "ltp": ("ltp", "current price", "currentprice", "last traded price", "last price"),
         "gain": ("gain as of today", "current gain %", "current gain", "gain %"),
         "listing_gain": ("listing day performance", "listing gain %", "listingprice change %"),
         "issue_size": ("issue size", "issue size *"),
@@ -352,7 +355,7 @@ def fetch_recent_mainboard_ipos():
                         if any(norm(choice) == nc or norm(choice) in nc for choice in choices):
                             found[key] = candidate.columns[idx]
                             break
-                if all(key in found for key in ("company", "date", "issue", "listing", "ltp")):
+                if all(key in found for key in ("company", "date", "issue", "listing")):
                     chosen, mapping = candidate.copy(), found
                     break
             if chosen is None:
@@ -372,7 +375,8 @@ def fetch_recent_mainboard_ipos():
                     continue
                 company = re.sub(r"\s*main\s*board\s*$", "", raw_company, flags=re.I).strip()
                 company = re.sub(r"\s*mainboard\s*$", "", company, flags=re.I).strip()
-                issue, listing, ltp = number(row[mapping["issue"]]), number(row[mapping["listing"]]), number(row[mapping["ltp"]])
+                issue, listing = number(row[mapping["issue"]]), number(row[mapping["listing"]])
+                ltp = number(row[mapping["ltp"]]) if "ltp" in mapping else listing
                 gain = percentage(row[mapping["gain"]]) if "gain" in mapping else None
                 listing_gain = percentage(row[mapping["listing_gain"]]) if "listing_gain" in mapping else None
                 rows.append({
@@ -388,7 +392,7 @@ def fetch_recent_mainboard_ipos():
             if rows:
                 rows.sort(key=lambda item: item["listing_date"], reverse=True)
                 print(f"IPO feed loaded {len(rows)} mainboard listings from {url}")
-                return rows, "Economic Times recently-listed mainboard tracker"
+                return rows, ("Chittorgarh IPO dashboard" if "chittorgarh.com" in url else "Economic Times recently-listed mainboard tracker")
             raise ValueError("Tracker returned no mainboard IPO rows within the last 30 days")
         except Exception as exc:
             errors.append(f"{url}: {exc}")
