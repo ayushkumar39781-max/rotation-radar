@@ -301,13 +301,13 @@ def fetch_recent_mainboard_ipos():
     aliases = {
         "company": ("company name", "ipo name", "company", "issuer name", "name of the company"),
         "date": ("listing date", "listingdate", "date of listing", "listed date"),
-        "issue": ("issue price", "issueprice", "offer price", "offerprice", "issue price (rs.)"),
-        "listing": ("listing price", "listingprice", "listing day close", "listing close", "close price"),
+        "issue": ("issue price", "issueprice", "offer price", "offerprice", "issue price (rs.)", "price band", "priceband"),
+        "listing": ("listing price", "listingprice", "listing day close", "listing close", "close price", "listing day opening price", "opening price on listing date"),
         "ltp": ("ltp", "current price", "currentprice", "last traded price", "last price"),
         "gain": ("gain as of today", "current gain %", "current gain", "gain %"),
         "listing_gain": ("listing day performance", "listing gain %", "listingprice change %"),
         "issue_size": ("issue size", "issue size *"),
-        "category": ("category", "ipo type", "segment", "board", "issue type", "exchange platform", "listing platform"),
+        "category": ("category", "ipo type", "segment", "board", "issue type", "exchange platform", "listing platform", "market"),
     }
 
     def norm(value):
@@ -368,13 +368,19 @@ def fetch_recent_mainboard_ipos():
                 raw_company = str(row[mapping["company"]]).strip()
                 category = str(row[mapping["category"]]).lower() if "category" in mapping else ""
                 # The ET mainboard-specific tracker sometimes appends "Mainboard" to company names.
-                if category and any(token in category for token in ("sme", "emerge", "bse sme", "nse sme")):
+                if any(token in category for token in ("sme", "emerge")):
+                    continue
+                if any(token in raw_company.lower() for token in ("sme ipo", "sme issue", "nse emerge", "bse sme")):
                     continue
                 if not category and not re.search(r"main\s*board", raw_company, re.I) and "mainboard" not in url and "chittorgarh.com" not in url:
                     continue
                 company = re.sub(r"\s*main\s*board\s*$", "", raw_company, flags=re.I).strip()
                 company = re.sub(r"\s*mainboard\s*$", "", company, flags=re.I).strip()
-                issue = number(row[mapping["issue"]])
+                issue_raw = row[mapping["issue"]]
+                issue = number(issue_raw)
+                if "price band" in norm(mapping["issue"]):
+                    band_values = re.findall(r"\d+(?:\.\d+)?", str(issue_raw).replace(",", ""))
+                    issue = float(band_values[-1]) if band_values else None
                 listing = number(row[mapping["listing"]]) if "listing" in mapping else None
                 ltp = number(row[mapping["ltp"]]) if "ltp" in mapping else listing
                 gain = percentage(row[mapping["gain"]]) if "gain" in mapping else None
